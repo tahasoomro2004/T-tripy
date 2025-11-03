@@ -1,0 +1,293 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Looking for ways to speed up your queries, or scale easily with your serverless or edge functions?
+// Try Prisma Accelerate: https://pris.ly/cli/accelerate-init
+
+generator client {
+  provider = "prisma-client-js"
+  previewFeatures = ["fullTextSearch"] // <-- Add this line
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+// 1. User Authentication Model
+// Holds the core login and role information.
+model User {
+  id            String    @id @default(cuid()) // Unique ID for each user (e.g., 'clx...').
+  email         String    @unique // User's email, must be unique in the database.
+  password_hash String    // We store a secure hash, never the actual password.
+  role          UserRole  // We will define this custom type (Enum) in Part 4.
+  emailVerified DateTime? // <-- ADD THIS LINE
+  createdAt     DateTime  @default(now()) // Automatically set to the time the user is created.
+  updatedAt     DateTime  @updatedAt // Automatically updates when the user record is changed.
+  
+  createdTours  TourPackage[] @relation("AgencyTours")
+  bookings      Booking[]     @relation("TravelerBookings")
+  @@index([email])
+
+  // This creates the one-to-one link to the Profile model.
+  profile Profile?
+}
+
+// 2. Base Profile Model
+// Holds common information for all user types.
+model Profile {
+  id        String @id @default(cuid())
+  fullName  String? // The '?' makes this field optional.
+  phone     String?
+  avatarUrl String?
+  bio       String?
+
+  // --- This is the RELATIONSHIP field ---
+  // It connects this Profile back to one User.
+  has_completed_setup Boolean @default(false)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId String @unique // This is the foreign key. '@unique' ensures a one-to-one link.
+
+  // These create one-to-one links to the role-specific profiles.
+  travelerProfile TravelerProfile?
+  agencyProfile   AgencyProfile?
+  adminProfile    AdminProfile?
+}
+
+// 3. Role-Specific Profile Extensions
+// These tables extend the base Profile with role-specific data.
+
+model TravelerProfile {
+  id                String  @id @default(cuid())
+  preferences       String? // e.g., "window seat, vegetarian meals"
+  emergencyContact  String?
+
+  // This connects this traveler data back to one main Profile.
+  profile   Profile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  profileId String  @unique
+}
+
+model AgencyProfile {
+  id                 String             @id @default(cuid())
+  companyName        String
+  description        String?
+  businessLicense    String?
+  verificationStatus VerificationStatus @default(PENDING) // We'll define this Enum later.
+
+  // This connects this agency data back to one main Profile.
+  profile   Profile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  profileId String  @unique
+}
+
+model AdminProfile {
+  id          String  @id @default(cuid())
+  permissions String? // e.g., "manage_users, manage_tours"
+
+  // This connects this admin data back to one main Profile.
+  profile   Profile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  profileId String  @unique
+}
+// 4. Tour Package Schemas
+// These tables describe the tour products offered by agencies.
+
+model TourPackage {
+  id              String   @id @default(cuid())
+  title           String
+  description     String   @db.Text
+  destination     String
+  price           Decimal  @db.Decimal(10, 2)
+  durationDays    Int
+  maxTravelers    Int
+  availableSlots  Int
+  startDate       DateTime
+  endDate         DateTime
+  status          TourStatus @default(DRAFT)
+  images          String[]
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  // ✅ FIX 1: ADDED THIS FIELD
+  isFeatured      Boolean  @default(false)
+  
+  // ✅ FIX 2: ADDED THIS FIELD
+  categories      String[] @default([])
+
+  agency          User     @relation("AgencyTours", fields: [agencyId], references: [id])
+  agencyId        String
+  @@index([agencyId])
+  
+
+  // This is the one-to-many relationship with TourItinerary
+  itinerary TourItineraryDay[] // This is correct
+
+  // This is the one-to-many relationship with TourInclusions
+  inclusions TourInclusions[] // This is correct
+
+  // This is the one-to-many relationship with Bookings
+  bookings Booking[] // This is correct
+  
+  // ✅ FIX 3: REMOVED THE 'variations TourVariation[]' LINE
+}
+// --- Replaces the old TourItinerary model ---
+
+// This is the "Day" card (e.g., Day 1, Day 2)
+model TourItineraryDay {
+  id            String  @id @default(cuid())
+  dayNumber     Int
+  title         String
+  description   String? @db.Text
+
+  // This connects the day back to one TourPackage
+  tourPackage   TourPackage @relation(fields: [tourPackageId], references: [id], onDelete: Cascade)
+  tourPackageId String
+
+  // This is the one-to-many relationship with the events within this day
+  events ItineraryEvent[]
+
+  @@index([tourPackageId])
+  @@unique([tourPackageId, dayNumber]) // <-- 🚀 ADD THIS LINE
+}
+
+// This is an event within a day (e.g., "09:00 - Hotel Pickup")
+model ItineraryEvent {
+  id            String      @id @default(cuid())
+  startTime     String?     // e.g., "09:00" or "Morning"
+  title         String
+  description   String?     @db.Text
+  eventType     EventType   @default(ACTIVITY) // The new enum for icons
+  eventData     Json?       // For storing extra data like hotel/image info
+
+  // This connects the event back to one Day
+  day   TourItineraryDay @relation(fields: [dayId], references: [id], onDelete: Cascade)
+  dayId String
+
+  @@index([dayId])
+}
+
+// --- Add this enum with your other enums ---
+
+// Defines the type of itinerary event for icons/styling
+enum EventType {
+  ACTIVITY
+  MEAL
+  TRANSPORT
+  HOTEL
+  NOTE
+}
+
+
+model TourInclusions {
+  id          String   @id @default(cuid())
+  inclusions  String[] // A list of what is included.
+  exclusions  String[] // A list of what is not included.
+
+  // This connects the inclusions/exclusions back to one TourPackage.
+  tourPackage   TourPackage @relation(fields: [tourPackageId], references: [id], onDelete: Cascade)
+  tourPackageId String      @unique // @unique ensures one TourPackage has only one set of inclusions.
+}
+
+
+// 5. Booking Schemas
+// These tables handle reservations and payments.
+
+model Booking {
+  id             String        @id @default(cuid())
+  numTravelers   Int
+  totalAmount    Decimal       @db.Decimal(10, 2)
+  bookingDate    DateTime      @default(now())
+  bookingStatus  BookingStatus @default(PENDING)
+  paymentStatus  PaymentStatus @default(PENDING) // We will define these Enums later.
+
+  traveler       User     @relation("TravelerBookings", fields: [travelerId], references: [id])
+  travelerId     String
+  // This connects the booking back to one TourPackage.
+  tourPackage   TourPackage @relation(fields: [tourPackageId], references: [id])
+  tourPackageId String
+  @@index([travelerId])
+
+
+  // This will create the relationship to the payments.
+  payments BookingPayment[]
+}
+
+model BookingPayment {
+  id            String        @id @default(cuid())
+  amount        Decimal       @db.Decimal(10, 2)
+  paymentMethod String?
+  transactionId String?       @unique
+  paymentDate   DateTime      @default(now())
+  status        PaymentStatus @default(PENDING)
+
+  // This connects the payment back to one Booking.
+  booking   Booking @relation(fields: [bookingId], references: [id])
+  bookingId String
+}
+
+// 6. Supporting Schemas
+// Helper tables for organizing and tagging data.
+
+// 7. OTP Model for Email Verification
+model Otp {
+  id        String   @id @default(cuid())
+  email     String
+  code      String
+  expiresAt DateTime // The time when the code becomes invalid.
+
+  @@index([email])
+}
+
+// This is the JOIN or LINK table for the many-to-many relationship.
+
+// 8. Password Reset Token Model
+// Stores single-use tokens for resetting passwords.
+model PasswordResetToken {
+  id        String   @id @default(cuid())
+  email     String
+  token     String   @unique // The unique, unguessable token
+  expiresAt DateTime
+
+  @@index([email])
+}
+// --- Enums: Custom Data Types ---
+// These define the strict set of options for specific fields.
+
+// 9. Tour Price Variation Model
+// Holds different pricing tiers or add-ons for a tour.
+
+// Defines the possible roles for a User.
+enum UserRole {
+  TRAVELER
+  AGENCY
+  ADMIN
+}
+
+// Defines the lifecycle of a booking.
+enum BookingStatus {
+  PENDING
+  CONFIRMED
+  CANCELLED
+  COMPLETED
+  REFUNDED
+}
+
+// Defines the payment status for a booking or payment record.
+enum PaymentStatus {
+  PENDING
+  COMPLETED
+  FAILED
+  REFUNDED
+}
+
+// Defines the status of a tour package created by an agency.
+enum TourStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+  CANCELLED
+}
+
+// Defines the verification status for an agency's profile.
+enum VerificationStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+}
